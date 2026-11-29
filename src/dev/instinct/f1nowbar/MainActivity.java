@@ -2,6 +2,7 @@ package dev.instinct.f1nowbar;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -28,7 +29,27 @@ public class MainActivity extends Activity {
     private static final int REQ_NOTIFICATIONS = 1;
 
     private Spinner race, speed;
-    private TextView permHint;
+    private TextView permHint, liveHint;
+
+    private void openPromotionSettings() {
+        Intent i = new Intent(Build.VERSION.SDK_INT >= 36 ? Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS
+                : Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        try { startActivity(i); }
+        catch (Exception e) {
+            startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        }
+    }
+
+    private void refreshLiveHint() {
+        if (Build.VERSION.SDK_INT < 36) {
+            liveHint.setText("This Android version is below 16: Live Updates are not available, so you get an ordinary ongoing notification with a progress bar.");
+        } else if (getSystemService(NotificationManager.class).canPostPromotedNotifications()) {
+            liveHint.setText("Live Updates are allowed for this app. Tap to review the setting.");
+        } else {
+            liveHint.setText("Live Updates are OFF for this app. Tap here and allow Live updates, otherwise it stays a normal notification.");
+        }
+    }
 
     private boolean notificationsGranted() {
         return Build.VERSION.SDK_INT < 33
@@ -46,7 +67,22 @@ public class MainActivity extends Activity {
         setContentView(sv);
 
         add(root, text("F1 Now Bar replay test", 22));
-        add(root, text("Replays a finished race from OpenF1's free historical data as one ongoing notification: top three as the title, flag state and lap as the text, colour set per flag. Turn on this app inside LiveBridge to see it in the Now Bar. Leave LiveBridge's per-app colour unset.", 14));
+        add(root, text("Replays a finished race from OpenF1's free historical data as an Android Live Update: top three as the title, flag and lap as the text, a lap progress bar with markers where yellow, safety car or red periods began, and a status chip. On Android 16 / One UI 8 it should appear in the Now Bar if Live Updates are allowed for this app (see below). Below Android 16 it is an ordinary ongoing notification with a plain progress bar.", 14));
+
+        liveHint = text("", 14);
+        liveHint.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openPromotionSettings(); }
+        });
+        add(root, liveHint);
+        add(root, text("Route: this app posts a native Android Live Update, and LiveBridge converts it for the Now Bar. Turn this app on in LiveBridge and leave its per-app colour unset. Diagnostic only, if you want to see the native Live Update without LiveBridge: on One UI 8 some people report Developer options > \"Live notifications for all apps\" is needed (not verified on every model). Not verified on a device by the builder.", 13));
+        Button dev = button("Open Developer options");
+        dev.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try { startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)); }
+                catch (Exception e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+            }
+        });
+        add(root, dev);
 
         permHint = text("Notifications are off, so the status card cannot appear. Tap here to allow them.", 14);
         permHint.setOnClickListener(new View.OnClickListener() {
@@ -117,6 +153,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         permHint.setVisibility(notificationsGranted() ? View.GONE : View.VISIBLE);
+        refreshLiveHint();
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
