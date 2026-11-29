@@ -33,9 +33,15 @@ public final class ReplayEngine {
 
     // live state
     private final Map<String, Integer> pos = new HashMap<>();
+    private final Map<String, Long> posAt = new HashMap<>();
+    private final Map<String, Long> posSeq = new HashMap<>();
+    private boolean demo = false;
+    private long chequeredAt = -1;
+    private boolean started = false; // race (first SESSION STARTED) has begun in replay time
     private final TreeSet<String> yellowSectors = new TreeSet<>();
     private String base = "GREEN"; // GREEN, VSC, SC, RED, CHEQ
     private boolean vscEnding = false;
+    private boolean scIn = false;
     private int lap = 0;
     private long first = Long.MAX_VALUE, last = Long.MIN_VALUE, startAt = -1;
 
@@ -48,6 +54,7 @@ public final class ReplayEngine {
         events.add(new Ev(t, 1, null, 0, category, flag, scope, message == null ? "" : message, lapNo, seq++));
         touch(t);
         if (message != null && message.contains("SESSION STARTED") && startAt < 0) startAt = t;
+        if (chequeredAt < 0 && ("CHEQUERED".equals(flag) || (message != null && message.contains("SESSION FINISHED")))) chequeredAt = t;
     }
 
     private void touch(long t) {
@@ -61,10 +68,15 @@ public final class ReplayEngine {
         return startAt >= 0 ? Math.max(first, startAt - 60_000) : first;
     }
 
-    public long endTime() { return last; }
+    /** Replay end: two minutes after the chequered flag (final order settles), else the last event. */
+    public long endTime() { return chequeredAt >= 0 ? Math.min(last, chequeredAt + 120_000) : last; }
+
+    /** Marks the engine as the offline scripted demo; snapshots then say so in their text. */
+    public void setDemo(boolean d) { demo = d; }
+    public boolean isDemo() { return demo; }
 
     public void reset() {
-        cursor = 0; pos.clear(); yellowSectors.clear(); base = "GREEN"; vscEnding = false; lap = 0;
+        cursor = 0; pos.clear(); posAt.clear(); posSeq.clear(); yellowSectors.clear(); base = "GREEN"; vscEnding = false; scIn = false; lap = 0; peak = null; started = false;
     }
 
     private void sortIfNeeded() {
@@ -96,7 +108,7 @@ public final class ReplayEngine {
         if (e.kind == 1) {
             Snapshot cur = current();
             if (peak == null || (cur.flag != FlagState.CHEQUERED && cur.flag.ordinal() > peak.flag.ordinal())) {
-                peak = new Snapshot(cur.top3, cur.flag, cur.detail, cur.lap);
+                peak = new Snapshot(cur.top3, cur.flag, cur.detail, cur.lap, demo);
             }
         }
     }
@@ -104,37 +116,56 @@ public final class ReplayEngine {
     private void applyInner(Ev e) {
         if (e.kind == 0) {
             pos.put(e.driver, e.position);
+            posAt.put(e.driver, e.t);
+            posSeq.put(e.driver, (long) e.seq);
             return;
         }
+        // Race control before the first "SESSION STARTED" is pre-race noise (practice yellows,
+        // aborted start, pit exit lights). Ignore it so it cannot show as a race flag.
+        if (startAt >= 0 && e.t < startAt) return;
+        if (!started) { if (e.message.toUpperCase().contains("SESSION STARTED")) started = true; else if (startAt >= 0) started = true; }
         if (e.lap > lap) lap = e.lap;
         String msg = e.message.toUpperCase();
         String cat = e.category == null ? "" : e.category;
         String flag = e.flag == null ? "" : e.flag;
         String scope = e.scope == null ? "" : e.scope;
+        if (base.equals("CHEQ")) return; // the flag has fallen: nothing later changes the result
+        if (cat.equals("SessionStatus")) {
+            if (msg.contains("SESSION ABORTED") || msg.contains("SESSION SUSPENDED")) { base = "RED"; yellowSectors.clear(); scIn = false; }
+            else if (msg.contains("SESSION STARTED")) {
+                // restart after a red flag; also the very first start
+                base = "GREEN"; vscEnding = false; scIn = false; yellowSectors.clear();
+            }
+            else if (msg.contains("SESSION FINISHED")) { base = "CHEQ"; }
+            return;
+        }
         if (cat.equals("SafetyCar")) {
-            if (msg.contains("VIRTUAL SAFETY CAR DEPLOYED")) { base = "VSC"; vscEnding = false; }
-            else if (msg.contains("VIRTUAL SAFETY CAR ENDING")) { vscEnding = true; }
-            else if (msg.contains("SAFETY CAR DEPLOYED")) { base = "SC"; }
-            else if (msg.contains("SAFETY CAR IN THIS LAP")) { /* still SC until green */ }
+            if (base.equals("RED")) return; // red outranks everything until the restart
+            if (msg.contains("VIRTUAL SAFETY CAR DEPLOYED")) { if (!base.equals("SC")) { base = "VSC"; vscEnding = false; } }
+            else if (msg.contains("VIRTUAL SAFETY CAR ENDING")) { if (base.equals("VSC")) vscEnding = true; }
+            else if (msg.contains("SAFETY CAR DEPLOYED")) { base = "SC"; scIn = false; }
+            else if (msg.contains("SAFETY CAR IN THIS LAP")) { if (base.equals("SC")) scIn = true; } // still SC until TRACK CLEAR
             return;
         }
         if (cat.equals("Flag")) {
-            if (flag.equals("RED")) { base = "RED"; yellowSectors.clear(); }
+            if (flag.equals("RED")) { base = "RED"; yellowSectors.clear(); scIn = false; vscEnding = false; }
             else if (flag.equals("CHEQUERED")) { base = "CHEQ"; }
             else if (flag.equals("GREEN") && scope.equals("Track")) {
-                // pit exit open green lights are also GREEN/Track; only clears a stop state
-                if (!base.equals("CHEQ")) { base = "GREEN"; vscEnding = false; }
+                // "GREEN LIGHT - PIT EXIT OPEN" is not a track-wide green; it opens during red flags too.
+                if (!msg.contains("PIT EXIT") && !base.equals("RED")) { base = "GREEN"; vscEnding = false; scIn = false; }
             }
             else if (flag.equals("CLEAR")) {
                 if (scope.equals("Track")) {
-                    if (!base.equals("CHEQ")) { base = "GREEN"; vscEnding = false; }
+                    // TRACK CLEAR ends SC/VSC and yellows, but a red flag only ends at SESSION STARTED
+                    if (!base.equals("RED")) { base = "GREEN"; vscEnding = false; scIn = false; }
                     yellowSectors.clear();
                 } else if (scope.equals("Sector")) {
                     yellowSectors.remove(sectorOf(e));
                 }
             }
             else if (flag.equals("YELLOW") || flag.equals("DOUBLE YELLOW")) {
-                if (scope.equals("Track")) { /* whole-track yellow treated as sector set marker */ yellowSectors.add("track"); }
+                if (base.equals("RED")) return;
+                if (scope.equals("Track")) { yellowSectors.add("track"); }
                 else if (scope.equals("Sector")) yellowSectors.add(sectorOf(e));
             }
         }
@@ -150,28 +181,28 @@ public final class ReplayEngine {
     public Snapshot snapshot() {
         Snapshot cur = current();
         if (peak != null && cur.flag != FlagState.CHEQUERED && peak.flag.ordinal() > cur.flag.ordinal()) {
-            return new Snapshot(cur.top3, peak.flag, peak.detail, cur.lap);
+            return new Snapshot(cur.top3, peak.flag, peak.detail, cur.lap, demo);
         }
         return cur;
     }
 
     private Snapshot current() {
-        String[] top;
-        List<Map.Entry<String, Integer>> list = new ArrayList<>(pos.entrySet());
-        Collections.sort(list, new Comparator<Map.Entry<String, Integer>>() {
-            @Override public int compare(Map.Entry<String, Integer> a, Map.Entry<String, Integer> b) {
-                return Integer.compare(a.getValue(), b.getValue());
-            }
-        });
-        top = new String[]{"---", "---", "---"};
-        for (Map.Entry<String, Integer> en : list) {
+        String[] top = new String[]{"---", "---", "---"};
+        long[] bestAt = new long[3]; long[] bestSeq = new long[3];
+        for (Map.Entry<String, Integer> en : pos.entrySet()) {
             int p = en.getValue();
-            if (p >= 1 && p <= 3) top[p - 1] = en.getKey();
+            if (p < 1 || p > 3) continue;
+            long at = posAt.get(en.getKey()), sq = posSeq.get(en.getKey());
+            // Two drivers can briefly both hold a position (updates arrive one driver at a time):
+            // the most recently reported one wins, deterministically.
+            if (top[p - 1].equals("---") || at > bestAt[p - 1] || (at == bestAt[p - 1] && sq > bestSeq[p - 1])) {
+                top[p - 1] = en.getKey(); bestAt[p - 1] = at; bestSeq[p - 1] = sq;
+            }
         }
         FlagState f; String detail = "";
         switch (base) {
             case "RED": f = FlagState.RED; break;
-            case "SC": f = FlagState.SC; break;
+            case "SC": f = FlagState.SC; detail = scIn ? "coming in" : ""; break;
             case "VSC": f = FlagState.VSC; detail = vscEnding ? "ending" : ""; break;
             case "CHEQ": f = FlagState.CHEQUERED; break;
             default:
@@ -179,10 +210,10 @@ public final class ReplayEngine {
                     f = FlagState.YELLOW;
                     if (yellowSectors.size() == 1) {
                         String s = yellowSectors.first();
-                        detail = s.equals("track") ? "" : "Sector " + s;
-                    } else detail = yellowSectors.size() + " sectors";
+                        detail = s.equals("track") ? "" : "Marshal sector " + s; // FIA marshal sector, not one of the 3 timing sectors
+                    } else detail = yellowSectors.size() + " marshal sectors";
                 } else f = FlagState.GREEN;
         }
-        return new Snapshot(top, f, detail, lap);
+        return new Snapshot(top, f, detail, lap, demo);
     }
 }
