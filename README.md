@@ -7,11 +7,16 @@ and keeps one ongoing notification up to date:
 - text: track state (green, yellow with marshal sector, virtual safety car, safety car, red flag, finished) and lap
 - notification colour changes with the track state
 
-Samsung's Now Bar is fed by [LiveBridge](https://github.com/appsfolder/livebridge). Turn this app on inside
-LiveBridge and leave LiveBridge's per-app colour unset so the colour is copied from the notification.
+v0.2.0 posts a native Android 16 Live Update: `Notification.ProgressStyle` with a lap progress bar (current lap / race total laps),
+a status-bar chip (flag or lap), and the promotion request (`android.requestPromotedOngoing`, permission `POST_PROMOTED_NOTIFICATIONS`).
+It does not use `setColorized` or custom views, which disqualify a Live Update, so the notification is not fully colour-filled; the flag colour is the accent and the progress segment colour.
+Below Android 16 it falls back to a normal ongoing notification with a plain progress bar.
+LiveBridge (https://github.com/appsfolder/livebridge) can still be tried as a fallback; leave its per-app colour unset.
+Whether the Now Bar actually picks it up on a Galaxy S22 / One UI 8 is NOT verified yet.
 
-Status: v0.1.1 test build. Replay logic is tested on the JVM against saved real OpenF1 data (Brazil, Australia, Monaco, USA 2024; see test/data).
-How the notification looks in the Now Bar on a Galaxy S22 is not yet verified on a device.
+Lap progress meaning: current lap = the highest lap start seen so far, from the free OpenF1 `laps` endpoint (lap start timestamps, any driver) combined with race-control lap numbers. It has no within-lap fraction, so the bar moves one lap at a time. If the `laps` request fails, it falls back to race-control lap numbers only, which can stall between messages. The total comes from the free OpenF1 `session_result` (winner's laps); if missing, only "Lap N" text is shown and there is no bar.
+
+Status: v0.2.0 test build. Replay logic is tested on the JVM against saved real OpenF1 data (Brazil, Australia, Monaco, USA 2024; see test/data).
 
 No live data and no paid OpenF1 tier is used. OpenF1 is unofficial and not affiliated with Formula 1.
 
