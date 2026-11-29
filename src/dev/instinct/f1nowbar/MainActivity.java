@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.NotificationManager;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -12,6 +13,8 @@ import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -43,7 +46,7 @@ public class MainActivity extends Activity {
 
     private void refreshLiveHint() {
         if (Build.VERSION.SDK_INT < 36) {
-            liveHint.setText("This Android version is below 16: Live Updates are not available, so you get an ordinary ongoing notification with a progress bar.");
+            liveHint.setText("This Android version is below 16: Live Updates are not available, so you get an ordinary ongoing notification (with a progress bar in bar mode).");
         } else if (getSystemService(NotificationManager.class).canPostPromotedNotifications()) {
             liveHint.setText("Live Updates are allowed for this app. Tap to review the setting.");
         } else {
@@ -67,7 +70,7 @@ public class MainActivity extends Activity {
         setContentView(sv);
 
         add(root, text("F1 Now Bar replay test", 22));
-        add(root, text("Replays a finished race from OpenF1's free historical data as an Android Live Update: top three as the title, flag and lap as the text, a lap progress bar with markers where yellow, safety car or red periods began, and a status chip. On Android 16 / One UI 8 it should appear in the Now Bar if Live Updates are allowed for this app (see below). Below Android 16 it is an ordinary ongoing notification with a plain progress bar.", 14));
+        add(root, text("Replays a finished race from OpenF1's free historical data as an Android Live Update: top three as the title, flag and lap as the text, and a status chip on Android 16 / One UI 8 (if Live Updates are allowed for this app, see below). Below Android 16 it is an ordinary ongoing notification. The minimised Now Bar chip can show either a text value or a bar, not both; choose under \"Now Bar chip mode\" below.", 14));
 
         liveHint = text("", 14);
         liveHint.setOnClickListener(new View.OnClickListener() {
@@ -107,6 +110,35 @@ public class MainActivity extends Activity {
         speed.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, SPEED_NAMES));
         speed.setSelection(2);
         add(root, speed);
+
+        // Now Bar chip mode: TEXT (lap/SC/VSC chip, no bridged bar) or BAR (bridged bar, percentage chip).
+        // Persisted under NowBarMode.PREF_FILE/PREF_KEY as the enum name; ReplayService re-reads it on
+        // every notification build and re-posts the current snapshot when told the mode changed.
+        add(root, text("Now Bar chip mode", 16));
+        final SharedPreferences prefs = getSharedPreferences(NowBarMode.PREF_FILE, MODE_PRIVATE);
+        final RadioGroup modeGroup = new RadioGroup(this);
+        modeGroup.setOrientation(RadioGroup.VERTICAL);
+        final RadioButton rbText = new RadioButton(this);
+        rbText.setId(View.generateViewId());
+        rbText.setText("Text chip: 9/69, SC, VSC (no bar in the LiveBridge card)");
+        final RadioButton rbBar = new RadioButton(this);
+        rbBar.setId(View.generateViewId());
+        rbBar.setText("Progress bar: LiveBridge chip shows NN%");
+        modeGroup.addView(rbText);
+        modeGroup.addView(rbBar);
+        (NowBarMode.fromString(prefs.getString(NowBarMode.PREF_KEY, null)) == NowBarMode.TEXT ? rbText : rbBar)
+                .setChecked(true);
+        modeGroup.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(RadioGroup group, int checkedId) {
+                NowBarMode m = checkedId == rbText.getId() ? NowBarMode.TEXT : NowBarMode.BAR;
+                prefs.edit().putString(NowBarMode.PREF_KEY, m.name()).apply();
+                // Re-post the current snapshot in the new mode without restarting the replay.
+                startService(new Intent(MainActivity.this, ReplayService.class)
+                        .setAction(ReplayService.ACTION_MODE_CHANGED));
+            }
+        });
+        add(root, modeGroup);
+        add(root, text("Why two modes: LiveBridge replaces any custom chip text with the completion percentage whenever the notification carries progress data (checked in the LiveBridge source; there is no setting to change that, it is LiveBridge's behaviour, not this app's). So bar mode gives a bar in the LiveBridge card and a \"NN%\" chip; text chip mode removes the progress data, so the LiveBridge card has no bar but the chip shows 9/69, or SC / VSC / YEL / RED / FIN. In text chip mode neither card has a bar; the lap is in the text line in both modes. Changing the mode re-posts the notification of a running replay without restarting it; what LiveBridge then shows is not verified, so if it looks stale, stop and start the replay.", 13));
 
         Button start = button("Start replay");
         start.setOnClickListener(new View.OnClickListener() {
