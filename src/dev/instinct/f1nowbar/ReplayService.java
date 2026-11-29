@@ -13,7 +13,8 @@ import android.os.Looper;
 public class ReplayService extends Service {
     public static final String ACTION_START = "start";
     public static final String ACTION_STOP = "stop";
-    public static final String ACTION_FORCE = "force";   // manual flag test
+    public static final String ACTION_FORCE = "force";          // manual flag test
+    public static final String ACTION_MODE_CHANGED = "mode_changed"; // NowBarMode pref changed; re-post
     public static final String EXTRA_SOURCE = "source";  // "demo" or "race:<key>"
     public static final String EXTRA_SPEED = "speed";
     public static final String EXTRA_FLAG = "flag";
@@ -28,6 +29,9 @@ public class ReplayService extends Service {
     private double speed = 30;
     private long simStart, realStart;
     private Snapshot lastPosted;
+    private Snapshot current;      // last snapshot accepted by post()/finishReplay (already forced-wrapped in a manual test; re-wrapping is idempotent)
+    private boolean live;          // the posted notification is ongoing (false once the replay finished)
+    private volatile boolean loading; // a replay is being fetched; do not stopSelf on a mode-change ping
     private FlagState forced;
     private String status = "";
     private int ticks = 0;
@@ -64,7 +68,23 @@ public class ReplayService extends Service {
         if (ACTION_STOP.equals(a)) {
             gen++; main.removeCallbacks(tick); engine = null;
             forced = null; status = "";
+            current = null; live = false; loading = false;
             stopForeground(STOP_FOREGROUND_REMOVE); stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_MODE_CHANGED.equals(a)) {
+            // The NowBarMode pref changed: build() reads it fresh, so just re-post what is on screen.
+            // No restart of the replay, no reload of race data.
+            if (current != null) {
+                lastPosted = null; // force a post even though the snapshot itself is unchanged
+                if (live) {
+                    post(current);
+                } else {
+                    getSystemService(NotificationManager.class).notify(ID, build(current, status, false));
+                }
+            }
+            // If we were started only to deliver this ping (nothing playing, nothing loading), go away.
+            if (current == null && engine == null && !loading) stopSelf();
             return START_NOT_STICKY;
         }
         if (ACTION_FORCE.equals(a)) {
@@ -95,6 +115,7 @@ public class ReplayService extends Service {
         engine = null; lastPosted = null;
         forced = null;              // a fresh replay must not inherit a manual test flag
         status = "";
+        current = null; live = true; loading = true;
         ticks = 0;
         new Thread(new Runnable() {
             @Override public void run() {
@@ -104,6 +125,7 @@ public class ReplayService extends Service {
                     main.post(new Runnable() {
                         @Override public void run() {
                             if (myGen != gen) return;
+                            loading = false;
                             simStart = e.startTime();
                             realStart = System.currentTimeMillis();
                             e.reset();
@@ -115,6 +137,7 @@ public class ReplayService extends Service {
                     main.post(new Runnable() {
                         @Override public void run() {
                             if (myGen != gen) return;
+                            loading = false;
                             status = "Load failed: " + ex.getMessage();
                             post(new Snapshot(new String[]{"---", "---", "---"}, FlagState.RED, "", 0));
                         }
@@ -130,7 +153,10 @@ public class ReplayService extends Service {
         status = "Replay finished";
         forced = null;
         lastPosted = null; // force the final post even if the snapshot is unchanged
-        Notification n = build(e.snapshot(), status, false);
+        Snapshot snap = e.snapshot();
+        Notification n = build(snap, status, false);
+        current = snap;
+        live = false;
         getSystemService(NotificationManager.class).notify(ID, n);
         stopForeground(STOP_FOREGROUND_DETACH);
         stopSelf();
@@ -147,6 +173,8 @@ public class ReplayService extends Service {
 
     private void post(Snapshot s) {
         if (forced != null) s = new Snapshot(s.top3, forced, "manual test", s.lap, s.demo, s.totalLaps, s.markers);
+        current = s;
+        live = true;
         if (s.equals(lastPosted) && status.isEmpty()) return;
         lastPosted = s;
         getSystemService(NotificationManager.class).notify(ID, build(s, status, true));
@@ -159,6 +187,10 @@ public class ReplayService extends Service {
         Intent stop = new Intent(this, ReplayService.class).setAction(ACTION_STOP);
         PendingIntent stopPi = PendingIntent.getService(this, REQ_STOP, stop,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        return LiveUpdateNotifier.build(this, CHANNEL, s, note, ongoing, pi, stopPi);
+        // Mode is read on every build, so a pref change applies to the next post without a restart;
+        // ACTION_MODE_CHANGED forces an immediate re-post when the toggle happens mid-replay.
+        NowBarMode mode = NowBarMode.fromString(
+                getSharedPreferences(NowBarMode.PREF_FILE, MODE_PRIVATE).getString(NowBarMode.PREF_KEY, null));
+        return LiveUpdateNotifier.build(this, CHANNEL, s, note, ongoing, pi, stopPi, mode);
     }
 }
