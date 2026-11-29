@@ -5,6 +5,7 @@ public final class Demo {
     public static ReplayEngine build() {
         ReplayEngine e = new ReplayEngine();
         e.setDemo(true);
+        e.setTotalLaps(20); // scripted: 20 laps, matching the last scripted lap
         long t0 = 1_000_000_000_000L;
         order(e, t0, "VER", "NOR", "LEC", "PIA");
         e.addRaceControl(t0 + 1_000, 1, "SessionStatus", "", "", "SESSION STARTED");
