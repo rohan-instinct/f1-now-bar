@@ -6,8 +6,12 @@ public final class Snapshot {
     public final FlagState flag;
     public final String detail;      // e.g. "Sector 7", may be empty
     public final int lap;            // 0 if unknown
+    public final boolean demo;       // true for the offline scripted demo, shown in the text
 
-    public Snapshot(String[] top3, FlagState flag, String detail, int lap) {
+    public Snapshot(String[] top3, FlagState flag, String detail, int lap) { this(top3, flag, detail, lap, false); }
+
+    public Snapshot(String[] top3, FlagState flag, String detail, int lap, boolean demo) {
+        this.demo = demo;
         this.top3 = top3;
         this.flag = flag;
         this.detail = detail;
@@ -27,6 +31,7 @@ public final class Snapshot {
         StringBuilder sb = new StringBuilder(flag.label);
         if (detail != null && !detail.isEmpty()) sb.append(" \u00B7 ").append(detail);
         if (lap > 0) sb.append(" \u00B7 Lap ").append(lap);
+        if (demo) sb.append(" \u00B7 DEMO (scripted)");
         return sb.toString();
     }
 
