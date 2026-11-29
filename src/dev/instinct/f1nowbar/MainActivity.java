@@ -2,6 +2,8 @@ package dev.instinct.f1nowbar;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -9,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.service.notification.StatusBarNotification;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -59,6 +62,42 @@ public class MainActivity extends Activity {
                 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
     }
 
+    /** Finds this app's posted notification in the system list and shows a dump of it. */
+    private void showNotificationDump() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        Notification n = null;
+        if (nm != null) {
+            try {
+                for (StatusBarNotification sbn : nm.getActiveNotifications()) {
+                    if (sbn.getId() == ReplayService.ID) { n = sbn.getNotification(); break; }
+                }
+            } catch (Exception e) {
+                n = null;
+            }
+        }
+        String body;
+        if (n == null) {
+            body = "No active notification from this app. Start a replay first, then tap this again.\n\n"
+                    + "If a replay is running and this still says none, that fact itself is worth a screenshot.";
+        } else {
+            try {
+                body = NotificationDump.describe(n, nm);
+            } catch (Exception e) {
+                body = "Dump failed: " + e;
+            }
+        }
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        TextView tv = new TextView(this);
+        tv.setText(body);
+        tv.setTextSize(12);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(pad, pad, pad, pad);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(tv);
+        new AlertDialog.Builder(this).setTitle("Notification dump").setView(sv)
+                .setPositiveButton("Close", null).show();
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         int pad = (int) (16 * getResources().getDisplayMetrics().density);
@@ -70,14 +109,14 @@ public class MainActivity extends Activity {
         setContentView(sv);
 
         add(root, text("F1 Now Bar replay test", 22));
-        add(root, text("Replays a finished race from OpenF1's free historical data as an Android Live Update: top three as the title, flag and lap as the text, and a status chip on Android 16 / One UI 8 (if Live Updates are allowed for this app, see below). Below Android 16 it is an ordinary ongoing notification. The minimised Now Bar chip can show either a text value or a bar, not both; choose under \"Now Bar chip mode\" below.", 14));
+        add(root, text("Replays a finished race from OpenF1's free historical data as an Android Live Update: top three as the title, flag and lap as the text. The Now Bar card comes from LiveBridge; what it shows depends on the mode under \"Now Bar chip mode\" below. Below Android 16 it is an ordinary ongoing notification.", 14));
 
         liveHint = text("", 14);
         liveHint.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { openPromotionSettings(); }
         });
         add(root, liveHint);
-        add(root, text("Route: this app posts a native Android Live Update, and LiveBridge converts it for the Now Bar. Turn this app on in LiveBridge and leave its per-app colour unset. Diagnostic only, if you want to see the native Live Update without LiveBridge: on One UI 8 some people report Developer options > \"Live notifications for all apps\" is needed (not verified on every model). Not verified on a device by the builder.", 13));
+        add(root, text("Route: this app posts a native Android Live Update, and LiveBridge converts it for the Now Bar. Turn this app on in LiveBridge and leave its per-app colour unset. Important: the inspected LiveBridge build only converts a notification that carries progress (plus special cases like media, OTP and a percent text). That is why bar mode works and text chip mode gets no card, see the mode note below. Diagnostic only, if you want to see the native Live Update without LiveBridge: on One UI 8 some people report Developer options > \"Live notifications for all apps\" is needed (not verified on every model). Not verified on a device by the builder.", 13));
         Button dev = button("Open Developer options");
         dev.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -111,19 +150,21 @@ public class MainActivity extends Activity {
         speed.setSelection(2);
         add(root, speed);
 
-        // Now Bar chip mode: TEXT (lap/SC/VSC chip, no bridged bar) or BAR (bridged bar, percentage chip).
+        // Now Bar chip mode: TEXT (experimental native text chip, no LiveBridge card) or
+        // BAR (bridged bar card, percentage chip; the phone-tested route).
         // Persisted under NowBarMode.PREF_FILE/PREF_KEY as the enum name; ReplayService re-reads it on
         // every notification build and re-posts the current snapshot when told the mode changed.
+        // The saved choice is never overwritten; the default applies only when nothing is stored.
         add(root, text("Now Bar chip mode", 16));
         final SharedPreferences prefs = getSharedPreferences(NowBarMode.PREF_FILE, MODE_PRIVATE);
         final RadioGroup modeGroup = new RadioGroup(this);
         modeGroup.setOrientation(RadioGroup.VERTICAL);
         final RadioButton rbText = new RadioButton(this);
         rbText.setId(View.generateViewId());
-        rbText.setText("Text chip: 9/69, SC, VSC (no bar in the LiveBridge card)");
+        rbText.setText("Text chip (experimental): 9/69, SC, VSC. the inspected LiveBridge build does not convert it, so a Now Bar card may not appear");
         final RadioButton rbBar = new RadioButton(this);
         rbBar.setId(View.generateViewId());
-        rbBar.setText("Progress bar: LiveBridge chip shows NN%");
+        rbBar.setText("Progress bar (works on the phone): LiveBridge card with a bar, chip shows NN%");
         modeGroup.addView(rbText);
         modeGroup.addView(rbBar);
         (NowBarMode.fromString(prefs.getString(NowBarMode.PREF_KEY, null)) == NowBarMode.TEXT ? rbText : rbBar)
@@ -138,7 +179,14 @@ public class MainActivity extends Activity {
             }
         });
         add(root, modeGroup);
-        add(root, text("Why two modes: LiveBridge replaces any custom chip text with the completion percentage whenever the notification carries progress data (checked in the LiveBridge source; there is no setting to change that, it is LiveBridge's behaviour, not this app's). So bar mode gives a bar in the LiveBridge card and a \"NN%\" chip; text chip mode removes the progress data, so the LiveBridge card has no bar but the chip shows 9/69, or SC / VSC / YEL / RED / FIN. In text chip mode neither card has a bar; the lap is in the text line in both modes. Changing the mode re-posts the notification of a running replay without restarting it; what LiveBridge then shows is not verified, so if it looks stale, stop and start the replay.", 13));
+        add(root, text("Which mode to use: progress bar mode is the route the phone has actually shown working. The notification carries progress, LiveBridge mirrors it into a Now Bar card with a bar, and LiveBridge sets the chip to the completion percentage, \"NN%\". That replacement is LiveBridge's behaviour, not this app's, and LiveBridge has no setting for it. Text chip mode is experimental: the notification carries no progress, and the LiveBridge source (checked at commit 21d5475) mirrors only notifications with progress, media, an OTP, a percent text or a known app category, and cancels anything else, so in this mode LiveBridge shows no card and no chip at all. Only this app's own native Live Update remains, and whether One UI 8 promotes that into the Now Bar by itself is unverified. Text chip mode is only useful to test that. In both modes the lap and total are always in the card's text line. Changing the mode re-posts the notification of a running replay without restarting it; if a card looks stale, stop and start the replay.", 13));
+
+        Button dump = button("Dump my notification");
+        dump.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showNotificationDump(); }
+        });
+        add(root, dump);
+        add(root, text("Diagnostic: shows what this app's posted notification actually contains (promotion state, progress and extras) as the system sees it. Screenshot it when reporting a problem; it gives real device facts instead of guesses.", 13));
 
         Button start = button("Start replay");
         start.setOnClickListener(new View.OnClickListener() {
