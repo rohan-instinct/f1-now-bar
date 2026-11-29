@@ -11,7 +11,8 @@ v0.2.0 posts a native Android 16 Live Update: `Notification.ProgressStyle` with 
 a status-bar chip (flag or lap), and the promotion request (`android.requestPromotedOngoing`, permission `POST_PROMOTED_NOTIFICATIONS`).
 It does not use `setColorized` or custom views, which disqualify a Live Update, so the notification is not fully colour-filled; the flag colour is the accent and the progress segment colour.
 Below Android 16 it falls back to a normal ongoing notification with a plain progress bar.
-LiveBridge (https://github.com/appsfolder/livebridge) can still be tried as a fallback; leave its per-app colour unset.
+Intended route: native Live Update -> LiveBridge (https://github.com/appsfolder/livebridge) -> Samsung Now Bar. Turn this app on inside LiveBridge and leave its per-app colour unset. LiveBridge reads the standard title, text and progress extras (EXTRA_PROGRESS / EXTRA_PROGRESS_MAX), which this app sets alongside the ProgressStyle.
+Diagnostic only: the Live Update can also be tried without LiveBridge; on One UI 8 some reports say Developer options > "Live notifications for all apps" is needed (unverified).
 Whether the Now Bar actually picks it up on a Galaxy S22 / One UI 8 is NOT verified yet.
 
 Lap progress meaning: current lap = the highest lap start seen so far, from the free OpenF1 `laps` endpoint (lap start timestamps, any driver) combined with race-control lap numbers. It has no within-lap fraction, so the bar moves one lap at a time. If the `laps` request fails, it falls back to race-control lap numbers only, which can stall between messages. The total comes from the free OpenF1 `session_result` (winner's laps); if missing, only "Lap N" text is shown and there is no bar.
