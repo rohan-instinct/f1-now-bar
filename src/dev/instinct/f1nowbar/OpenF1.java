@@ -49,7 +49,50 @@ public final class OpenF1 {
         String rc = get("race_control?session_key=" + sessionKey);
         Thread.sleep(400);
         String pos = get("position?session_key=" + sessionKey);
-        return build(drivers, rc, pos);
+        ReplayEngine e = build(drivers, rc, pos);
+        // Race distance = winner's number_of_laps (covers shortened races such as Brazil 2024). If it cannot be read, stay unknown (0).
+        try {
+            Thread.sleep(400);
+            addLapTiming(e, get("laps?session_key=" + sessionKey));
+        } catch (Exception ignored) { } // sparse/missing: lap falls back to race-control lap_number
+        try {
+            Thread.sleep(400);
+            e.setTotalLaps(totalFromResult(get("session_result?session_key=" + sessionKey + "&position=1")));
+        } catch (Exception ignored) { }
+        return e;
+    }
+
+    /** Feeds lap start times (date_start of every driver's laps; rows without date_start are skipped). Returns rows used. */
+    public static int addLapTiming(ReplayEngine e, String lapsJson) {
+        int n = 0;
+        try {
+            JSONArray a = new JSONArray(lapsJson);
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                if (o.isNull("date_start") || o.isNull("lap_number")) continue;
+                e.addLapStart(OffsetDateTime.parse(o.getString("date_start")).toInstant().toEpochMilli(), o.getInt("lap_number"));
+                n++;
+            }
+        } catch (Exception ignored) { }
+        return n;
+    }
+
+    /** Winner's number_of_laps from a session_result response, or 0 if absent/invalid. */
+    public static int totalFromResult(String resultJson) {
+        try {
+            JSONArray a = new JSONArray(resultJson);
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                if (o.optInt("position", 0) == 1 && !o.isNull("number_of_laps")) return Math.max(0, o.optInt("number_of_laps", 0));
+            }
+        } catch (Exception ignored) { }
+        return 0;
+    }
+
+    public static ReplayEngine build(String driversJson, String rcJson, String posJson, String resultJson) throws Exception {
+        ReplayEngine e = build(driversJson, rcJson, posJson);
+        e.setTotalLaps(totalFromResult(resultJson));
+        return e;
     }
 
     /** Separate from load() so it can be tested on the JVM with saved JSON. */
