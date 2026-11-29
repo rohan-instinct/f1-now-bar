@@ -146,7 +146,7 @@ public class ReplayService extends Service {
     }
 
     private void post(Snapshot s) {
-        if (forced != null) s = new Snapshot(s.top3, forced, "manual test", s.lap, s.demo);
+        if (forced != null) s = new Snapshot(s.top3, forced, "manual test", s.lap, s.demo, s.totalLaps, s.markers);
         if (s.equals(lastPosted) && status.isEmpty()) return;
         lastPosted = s;
         getSystemService(NotificationManager.class).notify(ID, build(s, status, true));
@@ -159,21 +159,6 @@ public class ReplayService extends Service {
         Intent stop = new Intent(this, ReplayService.class).setAction(ACTION_STOP);
         PendingIntent stopPi = PendingIntent.getService(this, REQ_STOP, stop,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        String text = s.text();
-        if (note != null && !note.isEmpty()) text = text + " \u00B7 " + note;
-        Notification.Builder b = new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.ic_f1)
-                .setContentTitle(s.title())
-                .setContentText(text)
-                .setColor(s.flag.color)
-                .setColorized(true)
-                .setOngoing(ongoing)
-                .setOnlyAlertOnce(true)
-                .setShowWhen(false)
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .setCategory(Notification.CATEGORY_STATUS)
-                .setContentIntent(pi);
-        if (ongoing) b.addAction(new Notification.Action.Builder(null, "Stop", stopPi).build());
-        return b.build();
+        return LiveUpdateNotifier.build(this, CHANNEL, s, note, ongoing, pi, stopPi);
     }
 }
