@@ -12,7 +12,7 @@ import java.util.TreeSet;
 public final class ReplayEngine {
     private static final class Ev {
         final long t;
-        final int kind; // 0 = position, 1 = race control
+        final int kind; // 0 = position, 1 = race control, 2 = lap start (timing data)
         final String driver;   // position
         final int position;    // position
         final String category, flag, scope, message; // race control
@@ -43,6 +43,9 @@ public final class ReplayEngine {
     private boolean vscEnding = false;
     private boolean scIn = false;
     private int lap = 0;
+    private int totalLaps = 0; // 0 = unknown
+    private final List<int[]> markers = new ArrayList<>();
+    private FlagState prevFlag = FlagState.GREEN;
     private long first = Long.MAX_VALUE, last = Long.MIN_VALUE, startAt = -1;
 
     public void addPosition(long t, String driverCode, int position) {
@@ -56,6 +59,17 @@ public final class ReplayEngine {
         if (message != null && message.contains("SESSION STARTED") && startAt < 0) startAt = t;
         if (chequeredAt < 0 && ("CHEQUERED".equals(flag) || (message != null && message.contains("SESSION FINISHED")))) chequeredAt = t;
     }
+
+    /** A driver started lap lapNo at time t (OpenF1 laps date_start). The race's current lap is the highest lap started by anyone, i.e. the leader's lap in progress.
+     *  Does not move the replay start/end. */
+    public void addLapStart(long t, int lapNo) {
+        if (lapNo < 1) return;
+        events.add(new Ev(t, 2, null, 0, null, null, null, "", lapNo, seq++));
+        sorted = false;
+        hasLapTiming = true;
+    }
+    public boolean hasLapTiming() { return hasLapTiming; }
+    private boolean hasLapTiming = false;
 
     private void touch(long t) {
         if (t < first) first = t;
@@ -75,8 +89,12 @@ public final class ReplayEngine {
     public void setDemo(boolean d) { demo = d; }
     public boolean isDemo() { return demo; }
 
+    /** Race distance in laps from a recorded source (OpenF1 session_result of the winner). 0 or less = unknown. */
+    public void setTotalLaps(int n) { totalLaps = n > 0 ? n : 0; }
+    public int totalLaps() { return totalLaps; }
+
     public void reset() {
-        cursor = 0; pos.clear(); posAt.clear(); posSeq.clear(); yellowSectors.clear(); base = "GREEN"; vscEnding = false; scIn = false; lap = 0; peak = null; started = false;
+        cursor = 0; pos.clear(); posAt.clear(); posSeq.clear(); yellowSectors.clear(); base = "GREEN"; vscEnding = false; scIn = false; lap = 0; peak = null; started = false; markers.clear(); prevFlag = FlagState.GREEN;
     }
 
     private void sortIfNeeded() {
@@ -107,13 +125,19 @@ public final class ReplayEngine {
         applyInner(e);
         if (e.kind == 1) {
             Snapshot cur = current();
+            // A marker is added when a yellow/VSC/SC/red period starts (state changes into it), at the lap of that recorded message.
+            if (cur.flag != prevFlag) {
+                if (cur.flag != FlagState.GREEN && cur.flag != FlagState.CHEQUERED) markers.add(new int[]{cur.lap, cur.flag.ordinal()});
+                prevFlag = cur.flag;
+            }
             if (peak == null || (cur.flag != FlagState.CHEQUERED && cur.flag.ordinal() > peak.flag.ordinal())) {
-                peak = new Snapshot(cur.top3, cur.flag, cur.detail, cur.lap, demo);
+                peak = cur;
             }
         }
     }
 
     private void applyInner(Ev e) {
+        if (e.kind == 2) { if (e.lap > lap) lap = e.lap; return; }
         if (e.kind == 0) {
             pos.put(e.driver, e.position);
             posAt.put(e.driver, e.t);
@@ -181,7 +205,7 @@ public final class ReplayEngine {
     public Snapshot snapshot() {
         Snapshot cur = current();
         if (peak != null && cur.flag != FlagState.CHEQUERED && peak.flag.ordinal() > cur.flag.ordinal()) {
-            return new Snapshot(cur.top3, peak.flag, peak.detail, cur.lap, demo);
+            return new Snapshot(cur.top3, peak.flag, peak.detail, cur.lap, demo, cur.totalLaps, cur.markers);
         }
         return cur;
     }
@@ -214,6 +238,9 @@ public final class ReplayEngine {
                     } else detail = yellowSectors.size() + " marshal sectors";
                 } else f = FlagState.GREEN;
         }
-        return new Snapshot(top, f, detail, lap, demo);
+        // The lap is the lap in progress (race control's lap_number), not completed laps. Total is shown only if consistent with it.
+        int tl = totalLaps >= lap ? totalLaps : 0;
+        int[][] mk = markers.toArray(new int[0][]);
+        return new Snapshot(top, f, detail, lap, demo, tl, mk);
     }
 }
